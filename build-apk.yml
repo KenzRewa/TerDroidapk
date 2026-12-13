@@ -1,0 +1,92 @@
+name: Build TerDroid APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      termux_ref:
+        description: "Tag atau branch termux-app (mis. v0.118.3 atau master)"
+        required: true
+        default: "master"
+      app_name:
+        description: "Nama aplikasi di launcher (huruf/angka/spasi saja)"
+        required: true
+        default: "TerDroid"
+      min_sdk:
+        description: "Minimum Android (API level). 29 = Android 10; isi keep untuk bawaan Termux"
+        required: true
+        default: "29"
+      java_version:
+        description: "Versi JDK untuk proses build"
+        required: true
+        default: "17"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-terdroid-apk
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      APP_NAME: ${{ inputs.app_name }}
+      MIN_SDK: ${{ inputs.min_sdk }}
+    steps:
+      - name: Ambil skrip dari repo ini
+        uses: actions/checkout@v4
+        with:
+          path: builder
+
+      - name: Ambil source termux-app
+        uses: actions/checkout@v4
+        with:
+          repository: termux/termux-app
+          ref: ${{ inputs.termux_ref }}
+          path: termux-app
+
+      - name: Pasang JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ inputs.java_version }}
+
+      - name: Pasang Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Siapkan Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Ganti nama aplikasi
+        run: bash builder/scripts/rebrand.sh termux-app "$APP_NAME"
+
+      - name: Atur minimum Android
+        run: bash builder/scripts/set-min-sdk.sh termux-app "$MIN_SDK"
+
+      - name: Build APK (debug)
+        working-directory: termux-app
+        run: ./gradlew assembleDebug --stacktrace
+
+      - name: Verifikasi SDK APK
+        run: bash builder/scripts/check-sdk.sh termux-app/app/build/outputs/apk/debug "$MIN_SDK" 28
+
+      - name: Catat versi sumber
+        run: |
+          {
+            echo "termux-app ref : ${{ inputs.termux_ref }}"
+            echo "termux-app sha : $(git -C termux-app rev-parse HEAD)"
+            echo "app name       : $APP_NAME"
+            echo "min sdk        : $MIN_SDK"
+            echo "built at (UTC) : $(date -u +%FT%TZ)"
+          } | tee build-info.txt
+
+      - name: Unggah APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: terdroid-apk
+          path: |
+            termux-app/app/build/outputs/apk/debug/*.apk
+            build-info.txt
+          if-no-files-found: error
